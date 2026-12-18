@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PartRelay | Nagpur Metro Hackathon</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI", system-ui, sans-serif; color: #143333; background: #edf5f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { padding: 3.25rem max(1.25rem, calc((100vw - 68rem) / 2)); background: #143333; color: white; }
+    header p { max-width: 55ch; color: #b8e4d4; font-size: 1.05rem; }
+    header p:first-child { font-size: .75rem; letter-spacing: .12em; font-weight: 700; }
+    h1 { font-size: clamp(3rem, 9vw, 5.5rem); letter-spacing: -.055em; line-height: 1; margin: .5rem 0; }
+    main { max-width: 70.5rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1.25rem; }
+    section { padding: clamp(1rem, 3vw, 2rem); background: #fff; border-radius: .65rem; border: 1px solid #cdded8; }
+    h2 { margin: 0 0 .5rem; font-size: 1.5rem; }
+    p { line-height: 1.55; }
+    video { width: 100%; aspect-ratio: 20 / 13; display: block; background: #143333; border-radius: .35rem; }
+    .links { display: flex; flex-wrap: wrap; gap: .75rem; }
+    .links a { display: inline-block; border-radius: .3rem; border: 1px solid #aac8bd; padding: .6rem .8rem; color: #075745; font-weight: 650; }
+    .links a:focus-visible { outline: 3px solid #0b705d; outline-offset: 3px; }
+    .evidence { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
+    .evidence p { padding: 1rem; margin: 0; background: #edf5f1; }
+    strong { display: block; }
+    footer { max-width: 70.5rem; margin: 0 auto; padding: 0 1.25rem 2rem; color: #395a52; }
+  </style>
+</head>
+<body>
+  <header>
+    <p>NAGPUR METRO HACKATHON · PROBLEM 2</p>
+    <h1>PartRelay</h1>
+    <p>Find a nearby spare even when it is missing from shared inventory. Verify the shelf, reserve the pieces, and track receipt.</p>
+  </header>
+  <main>
+    <section aria-labelledby="walkthrough">
+      <h2 id="walkthrough">The missing spare in 110 seconds</h2>
+      <p>A factory starts with zero shared listings. A local supplier finds the exact part on the shelf and sends a private offer.</p>
+      <p>Metro depot maintenance is a potential future use case for a local MSME sourcing network across Hingna, Butibori and MIHAN.</p>
+      <video controls preload="metadata" poster="output/shortlisting/screenshots/04-private-offer.png" aria-label="Captioned PartRelay demo">
+        <source src="output/shortlisting/partrelay-walkthrough.mp4" type="video/mp4">
+      </video>
+      <p class="links"><a href="output/pdf/partrelay-shortlisting.pdf">One-page pitch</a>
+        <a href="output/shortlisting/storyboard.md">Storyboard and screenshots</a>
+        <a href="output/shortlisting/partrelay-walkthrough.mp4" download>Download MP4</a></p>
+    </section>
+    <section aria-labelledby="evidence">
+      <h2 id="evidence">What the tests show</h2>
+      <div class="evidence">
+        <p><strong data-demo-metric="usableOfferMinutes">Simulated time to usable offer</strong>Automated digital coordination latency using fictional participants. Physical shelf verification and transport require field measurement.</p>
+        <p><strong data-demo-metric="receiptMinutes">Simulated time to receipt</strong>Digital workflow transitions in the same run. The assumed 24-hour baseline is illustrative.</p>
+        <p><strong data-demo-metric="restartMinutes">Simulated time to restart</strong>Receipt and production restart were recorded as separate events.</p>
+        <p><strong>Recovery after a failed handoff</strong>MySQL and Chromium checks cover one linked follow-up and a completed private reservation.</p>
+      </div>
+      <p class="links"><a href="docs/verification-report.md">Verification summary</a>
+        <a href="docs/bug-audit.md">Bug audit and fixes</a>
+        <a href="docs/round-one-submission.md">Round 1 submission summary</a>
+        <a href="docs/demo-script.md">Two-minute live script</a>
+        <a href="docs/pilot-runbook.md">Five-organization pilot runbook</a>
+        <a href="output/shortlisting/demo-measurements.json">Recorded simulation events</a>
+        <a href="output/shortlisting/screenshots/support-mobile.png">390 px mobile layout</a></p>
+    </section>
+  </main>
+  <footer>Controlled simulation. Illustrative sourcing-delay cost = max(0, 24 assumed hours − receipt hours) × ₹18,000 assumed hourly cost. External SMS/WhatsApp alerts are simulated. Pilot outcomes remain to be measured.</footer>
+</body>
+</html>

@@ -1,0 +1,5 @@
+manufacturer,partNumber,category,description,unit,stockQuantity,condition,unitPrice,location,shared,boreMm,outerMm,widthMm,seal,clearance
+BenchLab,BL-6204-ZZ-C3,BEARING,Deep groove bearing,pcs,7,NEW,440,Butibori counter,false,20,47,14,ZZ,C3
+BenchLab,BL-6204-ZZ-C3,BEARING,Duplicate bearing,pcs,11,NEW,440,Butibori counter,false,20,47,14,ZZ,C3
+BenchLab,BL-6002-2RS-CN,BEARING,Negative stock example,pcs,-3,NEW,320,Butibori counter,false,15,32,9,2RS,CN
+,BL-6001-ZZ-CN,BEARING,Missing manufacturer example,pcs,2,NEW,300,Butibori counter,false,12,28,8,ZZ,CN

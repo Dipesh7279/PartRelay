@@ -1,0 +1,14 @@
+{
+  "organization": {
+    "name": "Example Hingna Stores",
+    "type": "DEALER",
+    "cluster": "MIDC Hingna",
+    "latitude": 21.11,
+    "longitude": 79.0
+  },
+  "account": {
+    "name": "Example Stock Verifier",
+    "email": "stores@example.invalid",
+    "role": "SUPPLIER"
+  }
+}

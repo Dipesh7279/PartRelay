@@ -17,6 +17,8 @@ Windows PowerShell, Node 24.14.0, npm 11.9.0, MySQL Community Server 8.0.46 and 
 | `npm.cmd run test:pilot-load` | 12 authenticated fictional accounts, 384 HTTP reads in 12 bursts of 32 concurrent requests, zero errors. Median 89.8 ms, 95th percentile 182.4 ms, 1.45 seconds total. |
 | `npm.cmd run package:review` | Passed. Offline Chromium opened the package, checked 12 local HTML asset references and 33 Markdown references, verified the 390 px layout, and played the 110-second recording. |
 | `npm.cmd start` and `npm.cmd run demo:live` | Both local health endpoints returned `ready`; `npm.cmd run demo:profiles -- --headless` authenticated both isolated demo roles. |
+| Clean source-archive rehearsal | Extracted reviewed commit `4dca9da` to a fresh directory. `npm.cmd ci --offline --include=dev --no-audit --no-fund` installed 238 packages, the production build passed in 6.52 seconds, and all 10 unit/parser tests passed with fixture-only environment settings. |
+| Hosted configuration guard rehearsal | Ten subprocess checks passed in the clean checkout: accepted the valid hosted configuration and rejected HTTP origin, development/test/other judge databases, demo shortcuts, non-production judge mode, an empty DB password, and weak/default reviewer passwords. These checks did not connect to MySQL. |
 
 The complete `npm.cmd run verify` sequence exited zero, followed by the backup and pilot-load tests. Set `PARTRELAY_CAPTURE_DEMO=1` for the same run to capture the main scripted browser rehearsal and supporting screenshots. Migration 006 and 007 applied to the test schema and then to the development database, with all eight business-table row counts preserved. Development data was never reset during this pass.
 

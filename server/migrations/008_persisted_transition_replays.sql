@@ -1,0 +1,16 @@
+ALTER TABLE shelf_checks
+  MODIFY state ENUM('PENDING','FOUND','UNAVAILABLE','CLOSED','EXPIRED') NOT NULL DEFAULT 'PENDING',
+  ADD COLUMN closed_at DATETIME(3) NULL;
+
+CREATE TABLE reservation_transition_replays (
+  reservation_id INT UNSIGNED NOT NULL,
+  action ENUM('READY','DISPATCHED','RECEIVED','DISPUTED','RECONCILED','CANCELLED','EXPIRED') NOT NULL,
+  actor_role ENUM('FACTORY','SUPPLIER','SYSTEM') NOT NULL,
+  payload_hash CHAR(64) COLLATE utf8mb4_bin NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (reservation_id, action),
+  FOREIGN KEY (reservation_id) REFERENCES reservations(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+UPDATE shelf_checks SET state = 'EXPIRED'
+  WHERE state = 'PENDING' AND expires_at <= UTC_TIMESTAMP(3);

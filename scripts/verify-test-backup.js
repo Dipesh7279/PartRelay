@@ -37,12 +37,15 @@ function run(name, args, inputFile) {
 }
 
 const tables = ['organizations', 'users', 'inventory_items', 'spare_part_requests', 'supplier_offers', 'shelf_checks',
-  'reservations', 'activity_events', 'inventory_revision_changes', 'schema_migrations'];
+  'reservations', 'reservation_transition_replays', 'activity_events', 'inventory_revision_changes', 'schema_migrations'];
 async function snapshot() {
   const selected = await first(db, 'SELECT DATABASE() AS name');
   assert.equal(selected.name, 'partrelay_test');
   return Promise.all(tables.map(async table => {
-    const records = await rows(db, `SELECT * FROM ${table} ORDER BY ${table === 'schema_migrations' ? 'filename' : table === 'inventory_revision_changes' ? 'inventory_id, previous_revision' : 'id'}`);
+    const order = table === 'schema_migrations' ? 'filename'
+      : table === 'inventory_revision_changes' ? 'inventory_id, previous_revision'
+        : table === 'reservation_transition_replays' ? 'reservation_id, action' : 'id';
+    const records = await rows(db, `SELECT * FROM ${table} ORDER BY ${order}`);
     return { table, count: records.length, hash: createHash('sha256').update(JSON.stringify(records)).digest('hex') };
   }));
 }

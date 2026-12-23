@@ -138,8 +138,11 @@ test('concurrent reservations for four units with five available allow one alloc
   const count = await first(db, 'SELECT COUNT(*) AS count FROM reservations WHERE request_id IN (?, ?)', [a, b]);
   assert.equal(count.count, 1);
   const cancel = await Promise.all([transition(agent, winner.id, 'CANCELLED'), transition(supplier, winner.id, 'CANCELLED')]);
-  assert.deepEqual(cancel.map(reply => reply.status), [200, 200]);
-  assert.equal(cancel.filter(reply => reply.body.replayed).length, 1);
+  assert.deepEqual(cancel.map(reply => reply.status).sort(), [200, 409]);
+  const cancelledBy = cancel[0].status === 200 ? agent : supplier;
+  const otherRole = cancel[0].status === 200 ? supplier : agent;
+  assert.equal((await transition(cancelledBy, winner.id, 'CANCELLED').expect(200)).body.replayed, true);
+  await transition(otherRole, winner.id, 'CANCELLED').expect(409);
   assert.deepEqual(await first(db, 'SELECT stock_quantity, reserved_quantity FROM inventory_items WHERE id = 3'),
     { stock_quantity: 5, reserved_quantity: 0 });
   await rows(db, 'UPDATE inventory_items SET stock_quantity = 12 WHERE id = 3');
@@ -158,12 +161,30 @@ test('reservation state machine enforces roles, records receipt and restart sepa
   await transition(supplier, held, 'DISPATCHED').expect(409);
   await transition(factory, held, 'RECEIVED').expect(409);
   await factory.post(`/api/requests/${id}/restart`).expect(409);
-  await transition(supplier, held, 'READY').expect(200);
-  await transition(supplier, held, 'DISPATCHED', { handoffReference: 'DEMO-DN-1' }).expect(200);
+  const readyReplies = await Promise.all([transition(supplier, held, 'READY'), transition(supplier, held, 'READY')]);
+  assert(readyReplies.every(reply => reply.status === 200));
+  assert.equal(readyReplies.filter(reply => reply.body.replayed).length, 1);
+  const dispatch = { handoffReference: 'DEMO-DN-1' };
+  const dispatchReplies = await Promise.all([
+    transition(supplier, held, 'DISPATCHED', dispatch), transition(supplier, held, 'DISPATCHED', dispatch)
+  ]);
+  assert(dispatchReplies.every(reply => reply.status === 200));
+  assert.equal(dispatchReplies.filter(reply => reply.body.replayed).length, 1);
+  await transition(supplier, held, 'DISPATCHED', { handoffReference: 'DIFFERENT-REF' }).expect(409);
   await rows(db, 'UPDATE reservations SET expires_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE id = ?', [held]);
   await expireHolds(db);
   await transition(factory, held, 'CANCELLED').expect(409);
-  await transition(factory, held, 'RECEIVED', { receiptEvidence: 'Delivery note verified, all four received.' }).expect(200);
+  const receipt = { receiptEvidence: 'Delivery note verified, all four received.' };
+  const receiptReplies = await Promise.all([
+    transition(factory, held, 'RECEIVED', receipt), transition(factory, held, 'RECEIVED', receipt)
+  ]);
+  assert(receiptReplies.every(reply => reply.status === 200));
+  assert.equal(receiptReplies.filter(reply => reply.body.replayed).length, 1);
+  assert.equal((await transition(factory, held, 'RECEIVED', receipt)).body.replayed, true);
+  await transition(factory, held, 'RECEIVED', { receiptEvidence: 'Different note' }).expect(409);
+  assert.equal((await transition(supplier, held, 'DISPATCHED', dispatch).expect(200)).body.state, 'RECEIVED');
+  assert.equal((await first(db, `SELECT COUNT(*) AS count FROM activity_events
+    WHERE request_id = ? AND event_type IN ('RESERVATION_READY','RESERVATION_DISPATCHED','RESERVATION_RECEIVED')`, [id])).count, 3);
   const received = (await factory.get(`/api/requests/${id}`).expect(200)).body;
   assert.equal(received.request.state, 'FULFILLED');
   assert(received.request.receipt_at);
@@ -192,6 +213,7 @@ test('pre-dispatch cleanup releases a timed-out hold exactly once', async () => 
   await rows(db, 'UPDATE reservations SET expires_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE id = ?', [held]);
   const result = await Promise.all([expireHolds(db), expireHolds(db)]);
   assert.equal(result.reduce((sum, item) => sum + item.expired, 0), 1);
+  assert.equal((await expireHolds(db)).expired, 0);
   assert.equal((await first(db, 'SELECT state FROM reservations WHERE id = ?', [held])).state, 'EXPIRED');
   assert.equal((await first(db, 'SELECT reserved_quantity FROM inventory_items WHERE id = 3')).reserved_quantity, 0);
 });
@@ -211,6 +233,21 @@ test('inventory edits preserve existing holds and withdraw offer eligibility or 
   assert.equal(buyer.reservations[0].state, 'RESERVED');
   assert.equal((await factory.get(`/api/requests/${id}/matches`).expect(200)).body.some(item => item.id === 3), false);
   await transition(factory, held, 'CANCELLED').expect(200);
+});
+
+test('inventory revisions between declaration and reservation cannot authorize a stale hold', async () => {
+  const item = { ...unlisted('REVISION-BETWEEN-DECLARE-AND-HOLD'),
+    manufacturer: 'Revision Audit Works', description: 'Isolated inventory revision test bearing' };
+  const inventoryId = await sharedStock(supplier, item);
+  const id = await make(factory, item);
+  const offer = await ask(id, inventoryId);
+  await declare(offer, 4);
+  await supplier.patch(`/api/inventory/${inventoryId}`).send({
+    stockQuantity: 8, condition: 'NEW', location: 'Counter B', shared: true, availability: 'ACTIVE'
+  }).expect(200);
+  await reserve(factory, id, offer, 'revision-stale-offer-reservation').expect(409);
+  assert.deepEqual(await first(db, 'SELECT stock_quantity, reserved_quantity FROM inventory_items WHERE id = ?', [inventoryId]),
+    { stock_quantity: 8, reserved_quantity: 0 });
 });
 
 test('piece listings coexist with packaged stock and prior box offers cannot be confirmed or reserved', async () => {
@@ -369,6 +406,50 @@ async function sharedStock(agent, item, quantity = 8) {
   }).expect(201)).body.id;
 }
 
+test('supplier cancellation retires stale pending replies while preserving a confirmed alternative', async () => {
+  const item = { ...unlisted('CANCEL-CLOSE-REPLIES-39'),
+    manufacturer: 'Cancellation Audit Works', description: 'Isolated cancellation lifecycle test bearing' };
+  const requestId = await make(factory, item);
+  const selectedInventory = await sharedStock(supplier, item);
+  const alternativeInventory = await sharedStock(otherSupplier, item);
+  const dealer = await login('hingna');
+  const pendingInventory = await sharedStock(dealer, item);
+  const selected = await ask(requestId, selectedInventory);
+  const alternative = await ask(requestId, alternativeInventory);
+  const pending = await ask(requestId, pendingInventory);
+  const shelfCheck = (await invite(requestId, 6).expect(201)).body.id;
+  await declare(selected, 4, supplier);
+  await declare(alternative, 4, otherSupplier);
+  const held = (await reserve(factory, requestId, selected, 'cancel-close-selected-hold').expect(201)).body.id;
+  // Model pending rows left behind by an older release before sourcing reopens.
+  await rows(db, "UPDATE supplier_offers SET state = 'PENDING', closed_at = NULL WHERE id = ?", [pending]);
+  await rows(db, "UPDATE shelf_checks SET state = 'PENDING', closed_at = NULL WHERE id = ?", [shelfCheck]);
+  const beforeMetrics = (await factory.get('/api/impact').expect(200)).body;
+  await transition(supplier, held, 'CANCELLED', { reason: 'Physical count changed.' }).expect(200);
+
+  const [selectedRow, pendingRow, alternativeRow, checkRow] = await Promise.all([
+    first(db, 'SELECT state, closed_at FROM supplier_offers WHERE id = ?', [selected]),
+    first(db, 'SELECT state, closed_at FROM supplier_offers WHERE id = ?', [pending]),
+    first(db, 'SELECT state, closed_at FROM supplier_offers WHERE id = ?', [alternative]),
+    first(db, 'SELECT state, closed_at FROM shelf_checks WHERE id = ?', [shelfCheck])
+  ]);
+  assert.equal(selectedRow.state, 'EXPIRED');
+  assert(selectedRow.closed_at instanceof Date);
+  assert.equal(pendingRow.state, 'EXPIRED');
+  assert(pendingRow.closed_at instanceof Date);
+  assert.equal(alternativeRow.state, 'CONFIRMED');
+  assert.equal(alternativeRow.closed_at, null);
+  assert.equal(checkRow.state, 'CLOSED');
+  assert(checkRow.closed_at instanceof Date);
+  await dealer.patch(`/api/supplier/confirmations/${pending}`).send(offerDeclaration()).expect(409);
+
+  const metrics = (await factory.get('/api/impact').expect(200)).body;
+  assert.equal(metrics.closedCount - beforeMetrics.closedCount, 2);
+  assert.equal(metrics.pendingCount, beforeMetrics.pendingCount - 2);
+  const alternativeHold = await reserve(factory, requestId, alternative, 'cancel-close-alternative-hold').expect(201);
+  assert.equal(alternativeHold.body.state, 'RESERVED');
+});
+
 test('supplier profiles expose opted-in category and hours and arrival remains a separate estimate', async () => {
   await otherSupplier.patch('/api/supplier/shelf-check-settings').send({ enabled: true, capabilityCategories: ['BEARING'], workingHours: '08:00–18:00 IST' }).expect(200);
   const item = unlisted('PILOT-ARRIVAL-15');
@@ -435,6 +516,8 @@ test('supplier cancellation releases once, invalidates the offer, and supports a
   const cancel = await Promise.all([transition(otherSupplier, held, 'CANCELLED', { reason: 'Stock damaged' }), transition(otherSupplier, held, 'CANCELLED', { reason: 'Stock damaged' })]);
   assert(cancel.every(result => result.status === 200));
   assert.equal(cancel.filter(result => result.body.replayed).length, 1);
+  await transition(otherSupplier, held, 'CANCELLED', { reason: 'Different explanation' }).expect(409);
+  await transition(factory, held, 'CANCELLED', { reason: 'Stock damaged' }).expect(409);
   await reserve(factory, id, offer, 'audit-cancel-fresh-key').expect(409);
   assert.equal((await reserve(factory, id, offer, 'audit-cancel-hold').expect(200)).body.state, 'CANCELLED');
   assert.deepEqual(await first(db, 'SELECT stock_quantity, reserved_quantity FROM inventory_items WHERE id = ?', [inventoryId]), { stock_quantity: 8, reserved_quantity: 0 });
@@ -596,11 +679,14 @@ test('a reported handoff holds stock until reconciled once, or until the factory
   const correction = { returnedQuantity: 2, reason: 'Two physically returned. Two unrecovered.' };
   await transition(factory, firstHold.id, 'RECONCILED', correction).expect(403);
   await transition(otherSupplier, firstHold.id, 'RECONCILED', { ...correction, returnedQuantity: 5 }).expect(409);
+  await transition(factory, firstHold.id, 'DISPUTED', { reason: 'Different dispute.' }).expect(409);
+  await transition(factory, firstHold.id, 'DISPUTED', { reason: 'Courier returned a damaged package.' }).expect(200);
   const reconciliations = await Promise.all([
     transition(otherSupplier, firstHold.id, 'RECONCILED', correction), transition(otherSupplier, firstHold.id, 'RECONCILED', correction)
   ]);
   assert(reconciliations.every(reply => reply.status === 200));
   assert.equal(reconciliations.filter(reply => reply.body.replayed).length, 1);
+  await transition(otherSupplier, firstHold.id, 'RECONCILED', { ...correction, reason: 'Changed reconciliation.' }).expect(409);
   assert.deepEqual(await stock(), { stock_quantity: 10, reserved_quantity: 4 });
   const reopened = (await factory.get(`/api/requests/${firstHold.requestId}`).expect(200)).body;
   assert.equal(reopened.request.state, 'OPEN');

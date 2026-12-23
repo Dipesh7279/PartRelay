@@ -46,7 +46,7 @@ export async function impact(db, user) {
       JOIN inventory_items i ON i.id = o.inventory_id
       LEFT JOIN inventory_revision_changes change_log ON change_log.inventory_id = i.id AND change_log.previous_revision = o.inventory_revision
       WHERE r.organization_id = ?`, [user.organization_id]),
-    rows(db, `SELECT c.state, c.expires_at, c.responded_at FROM shelf_checks c JOIN spare_part_requests r
+    rows(db, `SELECT c.state, c.expires_at, c.responded_at, c.closed_at FROM shelf_checks c JOIN spare_part_requests r
       ON r.id = c.request_id WHERE r.organization_id = ?`, [user.organization_id])
   ]);
   const episodes = episodesFor(requests);
@@ -88,8 +88,8 @@ export async function impact(db, user) {
     if (check.responded_at) {
       outcomes.respondedCount++;
       if (check.state === 'UNAVAILABLE') outcomes.declinedCount++;
-    } else if (check.state === 'CLOSED') outcomes.closedCount++;
-    else if (check.expires_at <= now) outcomes.unansweredTimeoutCount++;
+    } else if (check.closed_at || check.state === 'CLOSED') outcomes.closedCount++;
+    else if (check.state === 'EXPIRED' || check.expires_at <= now) outcomes.unansweredTimeoutCount++;
     else outcomes.pendingCount++;
   }
   const completed = outcomes.respondedCount + outcomes.unansweredTimeoutCount;

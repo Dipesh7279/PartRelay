@@ -68,6 +68,8 @@ Handoff transitions use the request and inventory locks before the reservation m
 
 Cancellation releases a pre-dispatch hold once and reopens the request. A supplier cancellation retires the selected offer and records the reason. A fresh listed confirmation or linked targeted follow-up can resume sourcing. Both the regular API and bundled demo use the idempotent expiry cleanup. A party can report a handoff issue after dispatch. Stock stays held until full receipt or supplier reconciliation. Reconciliation releases the hold, deducts unrecovered pieces, retires its offer and reopens the full request in one transaction. There is at most one complete active reservation per request. Optional dispatch references and receipt notes are visible to both reservation participants.
 
+Reservation transitions persist an action-specific payload hash and actor role in the same transaction as the stock and activity changes. Identical retries return the current reservation state without repeating side effects; mismatched payloads or roles are rejected. Closing a request or reservation persists pending supplier replies as expired and pending shelf checks as closed, with `closed_at` distinguishing early closure from unanswered expiry.
+
 ## Import and operational trade-offs
 
 A sourcing request can start a linked follow-up after the deadline, supplier cancellation or failed-handoff reconciliation. The transaction locks the original, checks that stock is no longer held for it, closes unanswered replies, and creates one successor with the same part and quantity. The original and follow-up retain their own timestamps. Pilot medians measure the episode from the original request.

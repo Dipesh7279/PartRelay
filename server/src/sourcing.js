@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { normalizeStockUnit } from '../../shared/parts.js';
 import { config } from './config.js';
 import { event, first, recordInventoryRevision, rows, transaction } from './database.js';
@@ -45,9 +46,12 @@ export async function requestHasUsableOffer(db, request) {
 }
 
 export async function closePendingReplies(db, requestId) {
-  await rows(db, `UPDATE supplier_offers SET state = 'EXPIRED', closed_at = UTC_TIMESTAMP(3)
-    WHERE request_id = ? AND state = 'PENDING' AND expires_at > UTC_TIMESTAMP(3)`, [requestId]);
-  await rows(db, "UPDATE shelf_checks SET state = 'CLOSED' WHERE request_id = ? AND state = 'PENDING' AND expires_at > UTC_TIMESTAMP(3)", [requestId]);
+  await rows(db, `UPDATE supplier_offers SET state = 'EXPIRED',
+    closed_at = CASE WHEN expires_at > UTC_TIMESTAMP(3) THEN UTC_TIMESTAMP(3) ELSE closed_at END
+    WHERE request_id = ? AND state = 'PENDING'`, [requestId]);
+  await rows(db, `UPDATE shelf_checks SET state = CASE WHEN expires_at > UTC_TIMESTAMP(3) THEN 'CLOSED' ELSE 'EXPIRED' END,
+    closed_at = CASE WHEN expires_at > UTC_TIMESTAMP(3) THEN UTC_TIMESTAMP(3) ELSE closed_at END
+    WHERE request_id = ? AND state = 'PENDING'`, [requestId]);
 }
 
 export async function ownedRequest(db, user, id, lock = false) {
@@ -297,6 +301,53 @@ const transitions = {
   EXPIRED: { states: holdStates, message: 'Reservation expired and reserved stock released.' }
 };
 
+function transitionPayload(action, details) {
+  if (action === 'DISPATCHED') return { handoffReference: details.handoffReference ?? null };
+  if (action === 'RECEIVED') return { receiptEvidence: details.receiptEvidence ?? null };
+  if (action === 'DISPUTED') return { reason: details.reason };
+  if (action === 'RECONCILED') return { returnedQuantity: details.returnedQuantity, reason: details.reason };
+  if (action === 'CANCELLED') return { reason: details.reason ?? null };
+  return {};
+}
+
+function payloadHash(payload) {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function transitionAlreadyApplied(reservation, action, payload, role) {
+  if (action === 'READY') return ['READY', 'DISPATCHED', 'DISPUTED', 'RECEIVED', 'RECONCILED'].includes(reservation.state);
+  if (action === 'DISPATCHED') return Boolean(reservation.dispatched_at)
+    && reservation.handoff_reference === payload.handoffReference;
+  if (action === 'RECEIVED') return reservation.state === 'RECEIVED'
+    && reservation.receipt_evidence === payload.receiptEvidence;
+  if (action === 'DISPUTED') return ['DISPUTED', 'RECONCILED'].includes(reservation.state)
+    && reservation.issue_reason === payload.reason;
+  if (action === 'RECONCILED') return reservation.state === 'RECONCILED'
+    && reservation.returned_quantity === payload.returnedQuantity
+    && reservation.reconciliation_note === payload.reason;
+  if (action === 'CANCELLED') return reservation.state === 'CANCELLED'
+    && reservation.cancelled_by_role === role
+    && reservation.cancellation_reason === payload.reason;
+  return action === 'EXPIRED' && reservation.state === 'EXPIRED';
+}
+
+async function replayTransition(db, reservation, action, user, payload) {
+  const prior = await first(db, `SELECT actor_role, payload_hash FROM reservation_transition_replays
+    WHERE reservation_id = ? AND action = ? FOR UPDATE`, [reservation.id, action]);
+  const role = user?.role ?? 'SYSTEM';
+  const hash = payloadHash(payload);
+  if (prior) {
+    ensure(prior.actor_role === role && prior.payload_hash === hash, 409,
+      'This reservation transition was already submitted with different details.');
+    return { state: reservation.state, replayed: true };
+  }
+  if (!transitionAlreadyApplied(reservation, action, payload, role)) return null;
+  await rows(db, `INSERT INTO reservation_transition_replays
+    (reservation_id, action, actor_role, payload_hash) VALUES (?, ?, ?, ?)`,
+  [reservation.id, action, role, hash]);
+  return { state: reservation.state, replayed: true };
+}
+
 export async function changeReservation(db, user, reservationId, action, details = {}) {
   const rule = transitions[action];
   ensure(rule && (!rule.role || user?.role === rule.role) && (action === 'EXPIRED' ? !user : user), 403, 'This role cannot perform that action.');
@@ -309,15 +360,9 @@ export async function changeReservation(db, user, reservationId, action, details
     const request = await first(connection, 'SELECT * FROM spare_part_requests WHERE id = ? FOR UPDATE', [link.request_id]);
     const item = await first(connection, 'SELECT * FROM inventory_items WHERE id = ? FOR UPDATE', [link.inventory_id]);
     const reservation = await first(connection, 'SELECT * FROM reservations WHERE id = ? FOR UPDATE', [reservationId]);
-    if (reservation.state === action && ['CANCELLED', 'EXPIRED'].includes(action)) return { state: action, replayed: true };
-    if (reservation.state === 'RECONCILED' && action === 'RECONCILED') {
-      ensure(reservation.returned_quantity === details.returnedQuantity && reservation.reconciliation_note === details.reason,
-        409, 'This handoff has already been reconciled.');
-      return { state: action, replayed: true };
-    }
-    if (reservation.state === 'DISPUTED' && action === 'DISPUTED' && reservation.issue_reason === details.reason) {
-      return { state: action, replayed: true };
-    }
+    const payload = transitionPayload(action, details);
+    const replay = await replayTransition(connection, reservation, action, user, payload);
+    if (replay) return replay;
     if (action === 'EXPIRED' && (!rule.states.includes(reservation.state) || new Date(reservation.expires_at) > new Date())) return null;
     ensure(rule.states.includes(reservation.state), 409, `Cannot move a ${reservation.state.toLowerCase()} reservation to ${action.toLowerCase()}.`);
     ensure(request.state === 'SOURCING_IN_PROGRESS', 409, 'The emergency request is no longer in progress.');
@@ -342,6 +387,7 @@ export async function changeReservation(db, user, reservationId, action, details
         [details.returnedQuantity, details.reason, reservationId]);
       await rows(connection, "UPDATE supplier_offers SET state = 'EXPIRED', closed_at = UTC_TIMESTAMP(3) WHERE id = ?", [reservation.offer_id]);
       await rows(connection, "UPDATE spare_part_requests SET state = 'OPEN' WHERE id = ?", [request.id]);
+      await closePendingReplies(connection, request.id);
       message = `Handoff reconciled: ${details.returnedQuantity} returned, ${unrecovered} unrecovered. Sourcing reopened. ${details.reason}`;
     } else if (action === 'CANCELLED' || action === 'EXPIRED') {
       await rows(connection, 'UPDATE inventory_items SET reserved_quantity = reserved_quantity - ? WHERE id = ?', [reservation.quantity, item.id]);
@@ -355,19 +401,28 @@ export async function changeReservation(db, user, reservationId, action, details
         }
         if (details.reason) message += ` Reason: ${details.reason}`;
       }
+      await closePendingReplies(connection, request.id);
     } else if (action === 'RECEIVED') {
       await rows(connection, `UPDATE inventory_items SET reserved_quantity = reserved_quantity - ?, stock_quantity = stock_quantity - ?,
         updated_at = UTC_TIMESTAMP(3) WHERE id = ?`, [reservation.quantity, reservation.quantity, item.id]);
       await rows(connection, "UPDATE spare_part_requests SET state = 'FULFILLED', receipt_at = UTC_TIMESTAMP(3) WHERE id = ?", [request.id]);
       await rows(connection, 'UPDATE reservations SET receipt_evidence = ? WHERE id = ?', [details.receiptEvidence ?? null, reservationId]);
+      await closePendingReplies(connection, request.id);
       if (details.receiptEvidence) message += ` Receipt note: ${details.receiptEvidence}`;
     }
+    await rows(connection, `INSERT INTO reservation_transition_replays
+      (reservation_id, action, actor_role, payload_hash) VALUES (?, ?, ?, ?)`,
+    [reservationId, action, user?.role ?? 'SYSTEM', payloadHash(payload)]);
     await event(connection, user ?? { id: null, organization_id: link.factory_id }, `RESERVATION_${action}`, message, request.id);
     return { state: action };
   });
 }
 
 export async function expireHolds(db) {
+  await rows(db, `UPDATE supplier_offers SET state = 'EXPIRED'
+    WHERE state = 'PENDING' AND expires_at <= UTC_TIMESTAMP(3)`);
+  await rows(db, `UPDATE shelf_checks SET state = 'EXPIRED'
+    WHERE state = 'PENDING' AND expires_at <= UTC_TIMESTAMP(3)`);
   const items = await rows(db, "SELECT id FROM reservations WHERE state IN ('RESERVED', 'READY') AND expires_at <= UTC_TIMESTAMP(3) ORDER BY id");
   let expired = 0;
   for (const item of items) {

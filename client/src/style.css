@@ -256,9 +256,10 @@ details[open] summary { margin-bottom: 6px; }
   .sidebar nav a { gap: 5px; padding: 7px 8px; font-size: .75rem; min-height: 37px; }
   .sidebar nav a svg { width: 15px; }
   .sidebar nav a.active { padding-left: 5px; }
-  .topbar { min-height: 47px; padding: 0 14px; }
+  .topbar { min-height: 47px; padding: 0 14px; gap: 8px; }
   .main-content { padding: 18px 13px 30px; gap: 15px; }
-  .top-actions { gap: 5px; }
+  .top-actions { gap: 4px; }
+  .topbar .demo-label { padding: 4px 5px; font-size: .62rem; }
   .crumb span, .crumb b, .user-name { display: none; }
   .hero { padding: 17px 15px; }
   .hero-chain { display: none; }
